@@ -216,7 +216,7 @@ export function DashboardHome({ serverStatuses, onNavigate, onOpenChat }: Dashbo
           {QUICK_PROMPTS.map((prompt) => (
             <button
               key={prompt}
-              onClick={onOpenChat}
+              onClick={() => { onOpenChat(); }}
               className="px-3 py-1.5 rounded-full border border-campus-border bg-campus-surface hover:border-campus-accent hover:bg-campus-accent/10 text-campus-muted hover:text-campus-text text-sm transition-all duration-200"
             >
               {prompt}

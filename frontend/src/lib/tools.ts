@@ -117,7 +117,7 @@ export const CAMPUS_TOOLS: GrokTool[] = [
         properties: {
           meal: {
             type: "string",
-            enum: ["breakfast", "lunch", "dinner", "all"],
+            enum: ["breakfast", "lunch", "dinner", "snacks", "all"],
           },
         },
       },

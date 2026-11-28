@@ -16,7 +16,8 @@ function readDB() {
 function writeDB(data: object) { fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2)); }
 
 function getCafeteriaStatus() {
-  const h = new Date().getHours(), m = new Date().getMinutes();
+  const now = new Date();
+  const h = now.getHours(), m = now.getMinutes();
   const t = h * 60 + m;
   let isOpen = false, currentMeal: string | null = null, nextMealTime = "";
   if (t >= 450 && t < 570) { isOpen = true; currentMeal = "breakfast"; nextMealTime = "12:00 PM (Lunch)"; }

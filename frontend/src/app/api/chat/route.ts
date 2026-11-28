@@ -1,9 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenerativeAI, FunctionDeclaration, Tool, SchemaType } from "@google/generative-ai";
+import Groq from "groq-sdk";
 import { CAMPUS_TOOLS, parseToolName } from "@/lib/tools";
 import type { MCPServerName } from "@/types";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
+// Lazily initialize so the build-time module evaluation doesn't throw when
+// GROQ_API_KEY is not set (it is injected at runtime on Render).
+let _groq: Groq | null = null;
+function getGroq(): Groq {
+  if (!_groq) {
+    _groq = new Groq({ apiKey: process.env.GROQ_API_KEY || "placeholder" });
+  }
+  return _groq;
+}
 
 const MCP_SERVER_URLS: Record<MCPServerName, string> = {
   library:   process.env.NEXT_PUBLIC_LIBRARY_MCP_URL   || process.env.LIBRARY_MCP_URL   || "http://localhost:3001",
@@ -23,7 +31,7 @@ async function callMCPServer(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(args),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return { error: `Server returned ${res.status}: ${res.statusText}` };
     return await res.json();
@@ -47,27 +55,16 @@ Search strategy: If a search returns 0 results, try a broader or related keyword
 Today is ${new Date().toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
 Academic Year: 2025-26 | Semester: Even (Jan–May 2026)`;
 
-// Convert our OpenAI-format tools to Gemini FunctionDeclaration format
-function toGeminiTools(): Tool[] {
-  const declarations: FunctionDeclaration[] = CAMPUS_TOOLS.map((t) => ({
-    name: t.function.name,
-    description: t.function.description,
-    parameters: {
-      type: SchemaType.OBJECT,
-      properties: Object.fromEntries(
-        Object.entries(t.function.parameters.properties || {}).map(([k, v]) => {
-          const prop = v as Record<string, unknown>;
-          const geminiProp: Record<string, unknown> = { type: SchemaType[(String(prop.type || "STRING")).toUpperCase() as keyof typeof SchemaType] };
-          if (prop.description) geminiProp.description = prop.description;
-          if (prop.enum)        geminiProp.enum = prop.enum;
-          return [k, geminiProp];
-        })
-      ),
-      required: t.function.parameters.required || [],
-    },
-  }));
-  return [{ functionDeclarations: declarations }];
-}
+// Groq uses the OpenAI-compatible tool format, which is exactly what CAMPUS_TOOLS already is.
+// No conversion needed.
+
+type ChatMessage = {
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  tool_call_id?: string;
+  tool_calls?: Groq.Chat.ChatCompletionMessageToolCall[];
+  name?: string;
+};
 
 export async function POST(req: NextRequest) {
   try {
@@ -80,19 +77,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid messages" }, { status: 400 });
     }
 
-    // Try models in order; fall back if a free-tier quota (429) is hit
-    const MODELS = ["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash-lite"];
-    let modelUsed = MODELS[0];
-
-    // Build Gemini chat history (all but last message).
-    // Gemini requires history to start with a "user" turn, so we drop any
-    // leading "model" (assistant) messages — e.g. the initial greeting.
-    const rawHistory = messages.slice(0, -1).map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
-    const firstUserIdx = rawHistory.findIndex((m) => m.role === "user");
-    const history = firstUserIdx === -1 ? [] : rawHistory.slice(firstUserIdx);
+    // Build conversation history in OpenAI/Groq format
+    const history: ChatMessage[] = [
+      { role: "system", content: SYSTEM_PROMPT },
+      ...messages.map((m) => ({
+        role: m.role as "user" | "assistant",
+        content: m.content,
+      })),
+    ];
 
     const toolCallLog: Array<{
       server: MCPServerName;
@@ -102,125 +94,121 @@ export async function POST(req: NextRequest) {
       latencyMs: number;
     }> = [];
 
-    /**
-     * Sends a message with automatic 429 model fallback.
-     * On quota error it upgrades `modelUsed` and retries with the next model.
-     */
-    async function sendWithFallback(
-      payload: any,
-      currentChat: any
-    ) {
-      // Try the current chat first
-      try {
-        return await currentChat.sendMessage(payload);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "";
-        if (!msg.includes("429")) throw err;
-      }
-      // Fall back through remaining models
-      const startIdx = MODELS.indexOf(modelUsed) + 1;
-      for (let i = startIdx; i < MODELS.length; i++) {
-        const modelName = MODELS[i];
-        console.warn(`[AI Chat] 429 on ${modelUsed}, trying ${modelName}…`);
-        try {
-          const fallbackModel = genAI.getGenerativeModel({
-            model: modelName,
-            systemInstruction: SYSTEM_PROMPT,
-            tools: toGeminiTools(),
-          });
-          const fallbackChat = fallbackModel.startChat({ history });
-          const res = await fallbackChat.sendMessage(payload as never);
-          modelUsed = modelName;
-          // Replace the chat reference used by the outer loop
-          Object.assign(currentChat, fallbackChat);
-          return res;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "";
-          if (!msg.includes("429") || i === MODELS.length - 1) throw err;
-        }
-      }
-      throw new Error("All Gemini models quota exhausted.");
-    }
+    // Model preference order — all free on Groq
+    const MODELS = [
+      "llama-3.3-70b-versatile",
+      "llama-3.1-8b-instant",
+      "mixtral-8x7b-32768",
+    ];
+    let modelUsed = MODELS[0];
 
-    // Pick starting model and build chat
-    let model = genAI.getGenerativeModel({
-      model: modelUsed,
-      systemInstruction: SYSTEM_PROMPT,
-      tools: toGeminiTools(),
-    });
-    let chat = model.startChat({ history });
-
-    // Send the first user message
-    const lastMessage = messages[messages.length - 1].content;
-    let response = await sendWithFallback(lastMessage as never, chat);
-    console.log(`[AI Chat] Using model: ${modelUsed}`);
-
-    let finalText = "";
     let iterations = 0;
     const MAX_ITERATIONS = 8;
+    let finalText = "";
 
-    // Agentic loop — keep going while Gemini wants to call functions
+    // Agentic loop — keep going while Groq requests tool calls
     while (iterations < MAX_ITERATIONS) {
       iterations++;
-      const candidate = response.response.candidates?.[0];
-      if (!candidate) break;
 
-      const parts = candidate.content?.parts || [];
-      const functionCallParts = parts.filter((p: any) => p.functionCall);
-      const textParts = parts.filter((p: any) => p.text);
+      let response: Groq.Chat.ChatCompletion | null = null;
 
-      // Accumulate text from every turn (final answer may come in any turn)
-      if (textParts.length > 0) {
-        const turnText = textParts.map((p: any) => p.text).join("");
-        if (turnText.trim()) finalText = turnText; // keep the latest non-empty text
+      // Try models in order on quota / rate-limit errors
+      for (let mi = 0; mi < MODELS.length; mi++) {
+        try {
+          response = await getGroq().chat.completions.create({
+            model: MODELS[mi],
+            messages: history as Groq.Chat.ChatCompletionMessageParam[],
+            tools: CAMPUS_TOOLS as Groq.Chat.ChatCompletionTool[],
+            tool_choice: "auto",
+            temperature: 0.3,
+            max_tokens: 1024,
+          });
+          modelUsed = MODELS[mi];
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "";
+          const isQuota = msg.includes("429") || msg.includes("rate_limit") || msg.includes("quota");
+          if (!isQuota || mi === MODELS.length - 1) throw err;
+          console.warn(`[AI Chat] ${MODELS[mi]} quota hit, trying ${MODELS[mi + 1]}…`);
+        }
       }
 
-      // No function calls — we're done
-      if (functionCallParts.length === 0) break;
+      if (!response) throw new Error("No response from Groq.");
 
-      // Execute each function call and collect results
-      const functionResponses = [];
-      for (const part of functionCallParts) {
-        const fc = part.functionCall!;
-        const { server, tool } = parseToolName(fc.name);
-        const args = (fc.args || {}) as Record<string, unknown>;
+      const choice = response.choices[0];
+      const assistantMsg = choice.message;
 
-        const start = Date.now();
-        const result = await callMCPServer(server as MCPServerName, tool, args);
-        const latencyMs = Date.now() - start;
+      // Add assistant turn to history
+      history.push({
+        role: "assistant",
+        content: assistantMsg.content || "",
+        tool_calls: assistantMsg.tool_calls ?? undefined,
+      });
 
-        toolCallLog.push({ server: server as MCPServerName, tool, args, result, latencyMs });
-
-        functionResponses.push({
-          functionResponse: {
-            name: fc.name,
-            response: { result },
-          },
-        });
+      // Capture any text the model produced this turn
+      if (assistantMsg.content?.trim()) {
+        finalText = assistantMsg.content.trim();
       }
 
-      // Send all function results back to Gemini (with same fallback)
-      response = await sendWithFallback(functionResponses as never, chat);
+      // If the model is done (no tool calls), exit loop
+      if (choice.finish_reason !== "tool_calls" || !assistantMsg.tool_calls?.length) {
+        break;
+      }
+
+      // Execute all requested tool calls in parallel
+      const toolResults = await Promise.all(
+        assistantMsg.tool_calls.map(async (tc) => {
+          const { server, tool } = parseToolName(tc.function.name);
+          let args: Record<string, unknown> = {};
+          try {
+            args = JSON.parse(tc.function.arguments || "{}");
+          } catch {
+            args = {};
+          }
+
+          const start = Date.now();
+          const result = await callMCPServer(server as MCPServerName, tool, args);
+          const latencyMs = Date.now() - start;
+
+          toolCallLog.push({ server: server as MCPServerName, tool, args, result, latencyMs });
+
+          return {
+            role: "tool" as const,
+            tool_call_id: tc.id,
+            content: JSON.stringify(result),
+            name: tc.function.name,
+          };
+        })
+      );
+
+      // Append tool results to history for the next turn
+      history.push(...toolResults);
     }
 
-    // If the model returned tool results but produced no final text, ask it to summarize
+    // Fallback: if tools were called but model gave no summary text, ask for one
     if (!finalText && toolCallLog.length > 0) {
       try {
-        const summaryReq = "Based on the tool results you just received, please give the user a clear, friendly summary answer.";
-        const summaryResp = await sendWithFallback(summaryReq as never, chat);
-        const summaryCandidate = summaryResp.response.candidates?.[0];
-        const summaryText = (summaryCandidate?.content?.parts || [])
-          .filter((p: { text?: string }) => p.text)
-          .map((p: { text?: string }) => p.text)
-          .join("");
-        if (summaryText.trim()) finalText = summaryText;
+        history.push({
+          role: "user",
+          content:
+            "Based on the tool results you just received, please give the user a clear, friendly summary answer.",
+        });
+        const summaryResp = await getGroq().chat.completions.create({
+          model: modelUsed,
+          messages: history as Groq.Chat.ChatCompletionMessageParam[],
+          temperature: 0.3,
+          max_tokens: 1024,
+        });
+        finalText = summaryResp.choices[0].message.content?.trim() || "";
       } catch {
-        // If summarize also fails, build a plain-text fallback from raw results
+        // Last-resort plain-text fallback from raw results
         finalText = toolCallLog
           .map((tc) => `**${tc.server} › ${tc.tool}**: ${JSON.stringify(tc.result, null, 2)}`)
           .join("\n\n");
       }
     }
+
+    console.log(`[AI Chat] model=${modelUsed} iterations=${iterations} tools=${toolCallLog.length}`);
 
     return NextResponse.json({
       message: finalText || "I couldn't get a response. Please try again.",

@@ -334,8 +334,12 @@ function MessageBubble({ message }: { message: ChatMessage }) {
   const [showTools, setShowTools] = useState(false);
 
   function renderContent(text: string) {
-    // Simple markdown-like rendering
-    return text
+    // Escape HTML special chars first to prevent XSS, then apply markdown-like formatting
+    const escaped = text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    return escaped
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.*?)\*/g, '<em>$1</em>')
       .replace(/`(.*?)`/g, '<code class="font-mono text-campus-accent bg-campus-surface px-1 rounded">$1</code>')

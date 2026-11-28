@@ -23,7 +23,8 @@ export async function callMCPTool(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(args),
-      signal: AbortSignal.timeout(8000),
+      // 15 s to handle Render free-tier cold starts (was 8 s)
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!res.ok) {
@@ -57,7 +58,8 @@ export async function pingServer(
   const start = Date.now();
   try {
     const res = await fetch(`${SERVER_URLS[server]}/health`, {
-      signal: AbortSignal.timeout(3000),
+      // 15 s to handle Render free-tier cold starts (was 3 s)
+      signal: AbortSignal.timeout(15_000),
     });
     return { online: res.ok, latencyMs: Date.now() - start };
   } catch {

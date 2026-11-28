@@ -329,9 +329,13 @@ function LibraryAdmin({ showToast }: { showToast: (m: string, t?: "success" | "e
   const [form, setForm] = useState({ title: "", author: "", isbn: "", genre: "Engineering", totalCopies: 3, availableCopies: 3, location: "", available: true, coverColor: "#4F46E5" });
 
   async function load() {
-    const r = await fetch(`${MCP.library}/admin/data`);
-    const d = await r.json();
-    setBooks(d.books || []);
+    try {
+      const r = await fetch(`${MCP.library}/admin/data`);
+      const d = await r.json();
+      setBooks(d.books || []);
+    } catch {
+      showToast("Could not reach library server", "error");
+    }
   }
   useEffect(() => { load(); }, []);
 
@@ -432,9 +436,13 @@ function CafeteriaAdmin({ showToast }: { showToast: (m: string, t?: "success" | 
   const [form, setForm] = useState({ name: "", description: "", price: 0, calories: 0, category: "", isVeg: true, available: true, rating: 4.0, tags: "" });
 
   async function load() {
-    const r = await fetch(`${MCP.cafeteria}/admin/data`);
-    const d = await r.json();
-    setMenu(d.menu || { breakfast: [], lunch: [], dinner: [], snacks: [] });
+    try {
+      const r = await fetch(`${MCP.cafeteria}/admin/data`);
+      const d = await r.json();
+      setMenu(d.menu || { breakfast: [], lunch: [], dinner: [], snacks: [] });
+    } catch {
+      showToast("Could not reach cafeteria server", "error");
+    }
   }
   useEffect(() => { load(); }, []);
 
@@ -525,9 +533,13 @@ function EventsAdmin({ showToast }: { showToast: (m: string, t?: "success" | "er
   const [form, setForm] = useState({ title: "", description: "", category: "workshop", date: "", startTime: "", endTime: "", venue: "", organizer: "", registrationRequired: false, registrationLink: "", capacity: "", tags: "", featured: false });
 
   async function load() {
-    const r = await fetch(`${MCP.events}/admin/data`);
-    const d = await r.json();
-    setEvents(d.events || []);
+    try {
+      const r = await fetch(`${MCP.events}/admin/data`);
+      const d = await r.json();
+      setEvents(d.events || []);
+    } catch {
+      showToast("Could not reach events server", "error");
+    }
   }
   useEffect(() => { load(); }, []);
 
@@ -623,8 +635,12 @@ function AcademicsAdmin({ showToast }: { showToast: (m: string, t?: "success" | 
   const [courseForm, setCourseForm] = useState({ courseCode: "", courseName: "", credits: 4, instructor: "", schedule: "", topics: "", textbooks: "" });
 
   async function load() {
-    const r = await fetch(`${MCP.academics}/admin/data`);
-    setData(await r.json());
+    try {
+      const r = await fetch(`${MCP.academics}/admin/data`);
+      setData(await r.json());
+    } catch {
+      showToast("Could not reach academics server", "error");
+    }
   }
   useEffect(() => { load(); }, []);
 

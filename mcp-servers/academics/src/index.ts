@@ -52,7 +52,7 @@ app.post("/tools/query_policy", (req, res) => {
   const q = topic.toLowerCase();
   const matched = policies.find((p: any) => p.keywords.some((kw: string) => q.includes(kw)));
   if (!matched) return res.json({ result: { found: false, message: `No policy found for "${topic}". Try: attendance, grading, placement, hostel.` } });
-  res.json({ result: { found: true, result: { section: matched.section, content: matched.content } } });
+  res.json({ result: { found: true, section: matched.section, content: matched.content } });
 });
 
 // ── ADMIN API ─────────────────────────────────────────────────────────────
@@ -67,14 +67,25 @@ app.post("/admin/exams", (req, res) => {
 });
 app.put("/admin/exams/:code", (req, res) => {
   const db = readDB();
-  const idx = db.exams.findIndex((e: any) => e.courseCode === req.params.code);
+  // Match by courseCode + examDate combo to avoid collisions when a course has multiple exam types
+  const targetDate = req.body.examDate;
+  const idx = targetDate
+    ? db.exams.findIndex((e: any) => e.courseCode === req.params.code && e.examDate === targetDate)
+    : db.exams.findIndex((e: any) => e.courseCode === req.params.code);
   if (idx === -1) return res.status(404).json({ error: "Not found" });
   db.exams[idx] = { ...db.exams[idx], ...req.body };
   writeDB(db); res.json({ success: true });
 });
 app.delete("/admin/exams/:code", (req, res) => {
   const db = readDB();
-  db.exams = db.exams.filter((e: any) => e.courseCode !== req.params.code);
+  // Support ?examDate=YYYY-MM-DD query param for precise single-entry deletion
+  const { examDate } = req.query as { examDate?: string };
+  if (examDate) {
+    db.exams = db.exams.filter((e: any) => !(e.courseCode === req.params.code && e.examDate === examDate));
+  } else {
+    // Falls back to removing ALL exams for this course code (original behaviour)
+    db.exams = db.exams.filter((e: any) => e.courseCode !== req.params.code);
+  }
   writeDB(db); res.json({ success: true });
 });
 
