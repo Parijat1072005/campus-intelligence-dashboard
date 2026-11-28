@@ -94,11 +94,13 @@ export async function POST(req: NextRequest) {
       latencyMs: number;
     }> = [];
 
-    // Model preference order — all free on Groq
+    // Model preference order — active free models with tool-calling support on Groq
     const MODELS = [
+      "qwen/qwen3.8-27b",
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
       "llama-3.3-70b-versatile",
       "llama-3.1-8b-instant",
-      "mixtral-8x7b-32768",
     ];
     let modelUsed = MODELS[0];
 
@@ -112,7 +114,7 @@ export async function POST(req: NextRequest) {
 
       let response: Groq.Chat.ChatCompletion | null = null;
 
-      // Try models in order on quota / rate-limit errors
+      // Try models in order on missing-model, 404, or rate-limit errors
       for (let mi = 0; mi < MODELS.length; mi++) {
         try {
           response = await getGroq().chat.completions.create({
@@ -127,9 +129,8 @@ export async function POST(req: NextRequest) {
           break;
         } catch (err) {
           const msg = err instanceof Error ? err.message : "";
-          const isQuota = msg.includes("429") || msg.includes("rate_limit") || msg.includes("quota");
-          if (!isQuota || mi === MODELS.length - 1) throw err;
-          console.warn(`[AI Chat] ${MODELS[mi]} quota hit, trying ${MODELS[mi + 1]}…`);
+          if (mi === MODELS.length - 1) throw err;
+          console.warn(`[AI Chat] ${MODELS[mi]} unavailable (${msg}), falling back to ${MODELS[mi + 1]}…`);
         }
       }
 
