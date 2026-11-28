@@ -1,5 +1,5 @@
 # [Link to website](https://campus-intelligence-dashboard-front.vercel.app/)
-
+admin cred: superadmin, pass:admin123
 # CampusIQ — Unified Campus Intelligence Dashboard
 
 
