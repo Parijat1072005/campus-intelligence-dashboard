@@ -8,3 +8,4 @@ dist/
 .turbo/
 coverage/
 *.env.*
+CampusIQ_Exhaustive_Documentation.pdf
